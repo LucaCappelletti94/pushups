@@ -1,6 +1,6 @@
 [package]
 name = "pushups"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Receive push notifications in a Rust app: APNs on iOS and macOS, FCM on Android, WNS on Windows, UnifiedPush on Linux, Web Push in the browser, under any toolkit"
@@ -51,15 +51,14 @@ sha2 = { version = "0.11", optional = true }
 futures-channel = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 futures-core = { version = "0.3", optional = true, default-features = false }
 parking_lot = "0.12"
-pushups-macros = { version = "0.1.0", path = "pushups-macros" }
+pushups-macros = { version = "0.2.0", path = "pushups-macros" }
 pushups-token = { version = "0.1.0", path = "pushups-token" }
 thiserror = "2"
 
 [target.'cfg(target_os = "android")'.dependencies]
 futures-channel = { version = "0.3", default-features = false, features = ["std"] }
 jni = "0.21"
-# The branch of PR 50, pinned until its release, which this crate's publishing waits for.
-android-native-keyring-store = { git = "https://github.com/open-source-cooperative/android-native-keyring-store", rev = "56f0c537a7c1", optional = true }
+android-native-keyring-store = { version = "2", optional = true }
 
 [target.'cfg(any(target_os = "android", all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 # The `dioxus` the app depends on resolves this to its own version.

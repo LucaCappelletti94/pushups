@@ -2194,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "pushups"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "block2",
@@ -2260,7 +2260,7 @@ dependencies = [
 
 [[package]]
 name = "pushups-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
