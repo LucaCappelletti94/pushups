@@ -48,8 +48,9 @@ dependencies = [
 
 [[package]]
 name = "android-native-keyring-store"
-version = "1.0.0"
-source = "git+https://github.com/open-source-cooperative/android-native-keyring-store?rev=56f0c537a7c1#56f0c537a7c13eee1715c8a77b0301ab6cd44b32"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e7549eeb03c580838eb31a569a6784b55e81411c04e33de4e2756369c04f8f9"
 dependencies = [
  "base64",
  "jni",
@@ -1228,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "pushups"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "android-native-keyring-store",
@@ -1275,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "pushups-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
