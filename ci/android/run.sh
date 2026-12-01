@@ -63,12 +63,6 @@ vapid_generate "$out"
 vapid_b64url=$(vapid_public_b64url "$out/vapid.pem")
 (cd "$root/ci/linux/probe" && cargo build --quiet --bin send --bin seal)
 
-# The screen stays on and unlocked while the tests run, since install checks, the prompt and the
-# shade show on it. A variant's build takes minutes, so each one wakes the device again.
-wake() {
-  adb shell input keyevent KEYCODE_WAKEUP
-  adb shell wm dismiss-keyguard
-}
 adb shell svc power stayon true
 
 if $unified_push; then
@@ -109,31 +103,6 @@ finish() {
   adb shell svc power stayon false || true
 }
 trap finish EXIT
-
-# What the device shows when a step gives no answer: the focused window naming a dialog that
-# waits on a tap, the busiest processes, any install or compile still running, and the system's
-# informational and worse lines since the variant began, on standard error so a step's own
-# redirect keeps them.
-diagnose() {
-  adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' >&2 || true
-  adb shell dumpsys cpuinfo | head -15 >&2 || true
-  adb shell ps | grep -E 'dex2oat|installd|dexopt| pm$|vending|packageinstaller' >&2 || true
-  adb logcat -d -v time | grep -vE ' (V|D)/' | tail -300 >&2 || true
-}
-
-# Runs a step under a bound, so a device waiting on a dialog fails the run at once with what it
-# shows, rather than at the job's own limit with nothing.
-bounded() {
-  local seconds=$1
-  shift
-  local status=0
-  timeout "$seconds" "$@" || status=$?
-  if [ "$status" -eq 124 ]; then
-    echo "no answer from '$*' within $seconds s" >&2
-    diagnose
-  fi
-  return "$status"
-}
 
 # One app configuration: the probe built with <features>, the test manifest <manifest>, the test
 # class <class>, and instrumentation arguments as key and value pairs. Each runs in a fresh
