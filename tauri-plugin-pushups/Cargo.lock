@@ -3498,7 +3498,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-pushups"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "plist",
  "pushups",
