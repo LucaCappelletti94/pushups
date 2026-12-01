@@ -37,14 +37,12 @@ cp "$ci/probe/target/$target/debug/libpushups_probe.so" "$build/jniLibs/$abi/"
 run() {
   local manifest=$1 class=$2 name=$3
   echo "== $name"
-  (cd "$ci" && ./gradlew --no-daemon --quiet \
+  (cd "$ci" && bounded 900 ./gradlew --no-daemon --quiet \
     -Ppushups.buildDir=build-rendering -Ppushups.manifest="$manifest" assembleDebugAndroidTest)
-  adb uninstall "$package" >/dev/null 2>&1 || true
-  adb install -t "$build/pushups/outputs/apk/androidTest/debug/pushups-debug-androidTest.apk" >/dev/null
-  # The shade requires an unlocked screen.
-  adb shell input keyevent KEYCODE_WAKEUP
-  adb shell wm dismiss-keyguard
-  adb logcat -c
+  bounded 120 adb uninstall "$package" >/dev/null || true
+  bounded 300 adb install -t "$build/pushups/outputs/apk/androidTest/debug/pushups-debug-androidTest.apk" >/dev/null
+  wake
+  bounded 60 adb logcat -c
   timeout $bound adb shell am instrument -w -e class "rs.pushups.ci.$class" \
     -e coverage true -e coverageFile "$files/jacoco.ec" "$package/androidx.test.runner.AndroidJUnitRunner" \
     | tee "$out/$name.txt" || true
@@ -55,8 +53,8 @@ run() {
     tail -30 "$out/$name.logcat" >&2
     exit 1
   }
-  reconnecting "$out/$name.profraw" adb exec-out run-as "$package" cat files/pushups.profraw
-  reconnecting "$out/$name.ec" adb exec-out run-as "$package" cat files/jacoco.ec
+  reconnecting "$out/$name.profraw" bounded 120 adb exec-out run-as "$package" cat files/pushups.profraw
+  reconnecting "$out/$name.ec" bounded 120 adb exec-out run-as "$package" cat files/jacoco.ec
 }
 
 # Fresh processes isolate first-launch attribution and disabled-channel settings.
