@@ -3,7 +3,7 @@ name = "pushups-sender"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Encrypt pushes for a pushups token on the app's server, the RFC 8291 aes128gcm body the transports carry"
+description = "The app's server half of pushups, sealing a push for a token, building each transport's request and reading its answer"
 repository = "https://github.com/LucaCappelletti94/pushups"
 license = "MIT"
 readme = "README.md"
@@ -14,8 +14,11 @@ categories = ["cryptography", "network-programming"]
 aes-gcm = "0.11"
 getrandom = "0.4"
 hkdf = "0.13"
+http = "1"
+httpdate = "1"
 p256 = { version = "0.14", features = ["ecdh"] }
 pushups-token = { version = "0.1.0", path = "../pushups-token", features = ["serde"] }
+serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
 

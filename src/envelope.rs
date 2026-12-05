@@ -82,7 +82,7 @@ mod tests {
     use std::sync::Arc;
 
     use keyring_core::mock::Store;
-    use pushups_sender::{Token, encrypt};
+    use pushups_sender::{Token, encrypt, encrypt_padded};
 
     use super::*;
 
@@ -100,6 +100,19 @@ mod tests {
             keys: Some(token_keys(&keys)),
         };
         let sealed = encrypt(&token, b"the plaintext").expect("the token's keys seal");
+        let opened = open(&store, &sealed.to_base64url()).expect("the body opens");
+        assert_eq!(opened, b"the plaintext");
+    }
+
+    #[test]
+    fn a_padded_body_opens_to_the_plaintext_alone() {
+        let store = key_store();
+        let keys = store.load_or_create().expect("fresh keys store");
+        let token = Token::Fcm {
+            token: "token".to_owned(),
+            keys: Some(token_keys(&keys)),
+        };
+        let sealed = encrypt_padded(&token, b"the plaintext", 2048).expect("the token's keys seal");
         let opened = open(&store, &sealed.to_base64url()).expect("the body opens");
         assert_eq!(opened, b"the plaintext");
     }
