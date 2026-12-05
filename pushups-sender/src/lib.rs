@@ -7,7 +7,15 @@ use p256::{PublicKey, SecretKey};
 use pushups_token::base64url;
 use sha2::Sha256;
 
+pub use answer::{Answer, RetryAfter};
+pub use http;
 pub use pushups_token::{ENCRYPTED_FIELD, EncryptionKeys, Token};
+
+mod answer;
+pub mod apns;
+pub mod fcm;
+pub mod web_push;
+pub mod wns;
 
 const SALT_LEN: usize = 16;
 const RECORD_SIZE_LEN: usize = 4;
@@ -71,13 +79,22 @@ pub enum SealError {
     /// The token's `p256dh` key is not a valid uncompressed P-256 point.
     #[error("the p256dh key is not a valid P-256 point")]
     InvalidKey,
-    /// The plaintext is longer than one `aes128gcm` record holds.
-    #[error("the plaintext is {len} bytes and one record holds at most {max} bytes")]
+    /// The plaintext, or the padded length asked for, is longer than one `aes128gcm` record
+    /// holds.
+    #[error("{len} bytes do not fit one record, which holds at most {max} bytes")]
     TooLarge {
-        /// The plaintext's length in bytes.
+        /// The plaintext's length, or the padded length asked for, in bytes.
         len: usize,
         /// The largest plaintext length one record holds, in bytes.
         max: usize,
+    },
+    /// The plaintext is longer than the padded length asked for.
+    #[error("the plaintext is {len} bytes, longer than the padded length of {padded_len} bytes")]
+    ExceedsPadding {
+        /// The plaintext's length in bytes.
+        len: usize,
+        /// The padded length asked for, in bytes.
+        padded_len: usize,
     },
     /// The token's transport is not one `pushups-sender` can encrypt for.
     #[error("the token's transport is unsupported")]
@@ -87,28 +104,74 @@ pub enum SealError {
     Randomness,
 }
 
-/// Encrypts `plaintext` for the keys `token` carries.
+/// Encrypts `plaintext` for the keys `token` carries, with no padding.
 ///
-/// A fresh 16-byte salt and a fresh ephemeral P-256 key pair are drawn for every call, so two
-/// seals of the same plaintext differ.
+/// The ciphertext's length follows the plaintext's, so the provider relaying it learns that
+/// length. [`encrypt_padded`] hides it.
+///
+/// # Errors
+///
+/// The errors of [`encrypt_padded`] for a padded length of `plaintext.len()`.
+pub fn encrypt(token: &Token, plaintext: &[u8]) -> Result<Sealed, SealError> {
+    encrypt_padded(token, plaintext, plaintext.len())
+}
+
+/// Encrypts `plaintext` for the keys `token` carries, zero padded per RFC 8188 to
+/// `padded_len` bytes, so every push sealed with one `padded_len` has one length.
+///
+/// The device strips the padding, and `Message.payload` is exactly `plaintext`. A fresh
+/// 16-byte salt and a fresh ephemeral P-256 key pair are drawn for every call, so two seals of
+/// the same plaintext differ.
 ///
 /// # Errors
 ///
 /// [`SealError::NoKeys`] when the token carries no keys, [`SealError::InvalidKey`] when its
-/// `p256dh` key is not a point on P-256, [`SealError::TooLarge`] when `plaintext` is longer
-/// than one `aes128gcm` record holds, [`SealError::UnsupportedTransport`] for a transport this
-/// crate does not cover, and [`SealError::Randomness`] when the operating system's randomness
-/// source is unavailable.
-pub fn encrypt(token: &Token, plaintext: &[u8]) -> Result<Sealed, SealError> {
+/// `p256dh` key is not a point on P-256, [`SealError::TooLarge`] when `padded_len` is longer
+/// than one `aes128gcm` record holds, [`SealError::ExceedsPadding`] when `plaintext` is longer
+/// than `padded_len`, [`SealError::UnsupportedTransport`] for a transport this crate does not
+/// cover, and [`SealError::Randomness`] when the operating system's randomness source is
+/// unavailable.
+pub fn encrypt_padded(
+    token: &Token,
+    plaintext: &[u8],
+    padded_len: usize,
+) -> Result<Sealed, SealError> {
     let keys = keys_of(token)?;
-    if plaintext.len() > MAX_PLAINTEXT {
+    if padded_len > MAX_PLAINTEXT {
         return Err(SealError::TooLarge {
-            len: plaintext.len(),
+            len: padded_len,
             max: MAX_PLAINTEXT,
         });
     }
+    if plaintext.len() > padded_len {
+        return Err(SealError::ExceedsPadding {
+            len: plaintext.len(),
+            padded_len,
+        });
+    }
     let (salt, ephemeral) = fresh_material()?;
-    encrypt_with(&keys, plaintext, &ephemeral, salt)
+    encrypt_with(&keys, plaintext, padded_len, &ephemeral, salt)
+}
+
+/// Whether a push asks the device to show a notification or only wakes the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Visibility {
+    /// The push is delivered at once, for a notification the user sees.
+    Visible,
+    /// The push only wakes the app, at the provider's normal priority.
+    Silent,
+}
+
+/// A failure to build a transport's request.
+#[derive(Debug, thiserror::Error)]
+pub enum RequestError {
+    /// The token belongs to another transport than the builder's.
+    #[error("the token belongs to another transport")]
+    WrongTransport,
+    /// The request's URI or a header value is invalid, such as a topic or project with
+    /// characters a URI or header cannot carry.
+    #[error("the request is invalid")]
+    Invalid(#[source] http::Error),
 }
 
 /// The keys the token carries, or the error that fits.
@@ -140,10 +203,12 @@ fn fresh_material() -> Result<([u8; SALT_LEN], SecretKey), SealError> {
     Ok((salt, ephemeral))
 }
 
-/// The RFC 8291 steps for one record, with the caller's salt and ephemeral key.
+/// The RFC 8291 steps for one record, with the caller's salt and ephemeral key, the plaintext
+/// zero padded to `padded_len` bytes after its delimiter.
 fn encrypt_with(
     keys: &EncryptionKeys,
     plaintext: &[u8],
+    padded_len: usize,
     ephemeral: &SecretKey,
     salt: [u8; SALT_LEN],
 ) -> Result<Sealed, SealError> {
@@ -162,9 +227,10 @@ fn encrypt_with(
         &sender_public,
         shared.raw_secret_bytes(),
     );
-    let mut record_plain = Vec::with_capacity(plaintext.len() + 1);
+    let mut record_plain = Vec::with_capacity(padded_len + 1);
     record_plain.extend_from_slice(plaintext);
     record_plain.push(PADDING_DELIMITER);
+    record_plain.resize(padded_len + 1, 0);
     let cipher = Aes128Gcm::new(&content_key.into());
     // The record is the record plaintext plus its GCM tag.
     let mut body = Vec::with_capacity(HEADER_LEN + record_plain.len() + RECORD_TAG_LEN);
@@ -217,6 +283,7 @@ mod tests {
         "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
     const AUTH_SECRET: &str = "BTBZMqHH6r4Tts7J_aSIgg";
     const SENDER_PRIVATE: &str = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
+    const UA_PRIVATE: &str = "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94";
     const PLAINTEXT: &str = "When I grow up, I want to be a watermelon";
     const BODY: &str = "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN";
     const UNCOMPRESSED_PREFIX: u8 = 0x04;
@@ -239,14 +306,42 @@ mod tests {
         }
     }
 
+    /// The record plaintext of a body sealed for the RFC 8291 receiver, padding included.
+    fn open_record(body: &[u8]) -> Vec<u8> {
+        let secret: [u8; 32] = decode(UA_PRIVATE).try_into().expect("a 32-byte scalar");
+        let receiver = SecretKey::from_bytes(&secret.into()).expect("the RFC 8291 receiver key");
+        let sender: [u8; KEYID_LEN] = body[HEADER_LEN - KEYID_LEN..HEADER_LEN]
+            .try_into()
+            .expect("a 65-byte key id");
+        let sender_public = PublicKey::from_sec1_bytes(&sender).expect("a P-256 sender key");
+        let shared = receiver.diffie_hellman(&sender_public);
+        let keys = rfc_keys();
+        let (content_key, nonce) = derive_content_key(
+            &keys.auth,
+            &body[..SALT_LEN],
+            &keys.p256dh,
+            &sender,
+            shared.raw_secret_bytes(),
+        );
+        Aes128Gcm::new(&content_key.into())
+            .decrypt(&nonce.into(), &body[HEADER_LEN..])
+            .expect("the record authenticates")
+    }
+
     #[test]
     fn the_rfc8291_vector_reproduces_the_rfc_body() {
         let body = decode(BODY);
         let salt: [u8; SALT_LEN] = body[..SALT_LEN].try_into().expect("a 16-byte salt");
         let secret: [u8; 32] = decode(SENDER_PRIVATE).try_into().expect("a 32-byte scalar");
         let ephemeral = SecretKey::from_bytes(&secret.into()).expect("the RFC 8291 sender key");
-        let sealed = encrypt_with(&rfc_keys(), PLAINTEXT.as_bytes(), &ephemeral, salt)
-            .expect("the RFC 8291 keys are valid");
+        let sealed = encrypt_with(
+            &rfc_keys(),
+            PLAINTEXT.as_bytes(),
+            PLAINTEXT.len(),
+            &ephemeral,
+            salt,
+        )
+        .expect("the RFC 8291 keys are valid");
         assert_eq!(sealed.as_bytes(), body.as_slice());
     }
 
@@ -329,6 +424,48 @@ mod tests {
         assert_eq!(
             sealed.wns_body(),
             format!("{{\"{ENCRYPTED_FIELD}\":\"{BODY}\"}}")
+        );
+    }
+
+    #[test]
+    fn a_padded_seal_has_one_length_and_carries_the_delimiter_then_zeros() {
+        let token = fcm(Some(rfc_keys()));
+        let short = encrypt_padded(&token, b"hi", 64).expect("the RFC 8291 keys are valid");
+        let long =
+            encrypt_padded(&token, PLAINTEXT.as_bytes(), 64).expect("the RFC 8291 keys are valid");
+        assert_eq!(short.as_bytes().len(), HEADER_LEN + 64 + 1 + RECORD_TAG_LEN);
+        assert_eq!(long.as_bytes().len(), short.as_bytes().len());
+        let mut expected = b"hi\x02".to_vec();
+        expected.resize(65, 0);
+        assert_eq!(open_record(short.as_bytes()), expected);
+        let exact = encrypt_padded(&token, b"hi", 2).expect("the RFC 8291 keys are valid");
+        assert_eq!(open_record(exact.as_bytes()), b"hi\x02");
+    }
+
+    #[test]
+    fn a_padded_seal_fills_the_whole_record() {
+        let token = fcm(Some(rfc_keys()));
+        let full = encrypt_padded(&token, b"", MAX_PLAINTEXT).expect("one record holds it");
+        let record_size = usize::try_from(RECORD_SIZE).expect("4096 fits a usize");
+        assert_eq!(full.as_bytes().len(), HEADER_LEN + record_size);
+    }
+
+    #[test]
+    fn a_padding_beyond_the_record_or_below_the_plaintext_is_refused() {
+        let token = fcm(Some(rfc_keys()));
+        assert_eq!(
+            encrypt_padded(&token, b"hi", MAX_PLAINTEXT + 1),
+            Err(SealError::TooLarge {
+                len: MAX_PLAINTEXT + 1,
+                max: MAX_PLAINTEXT,
+            })
+        );
+        assert_eq!(
+            encrypt_padded(&token, b"three", 4),
+            Err(SealError::ExceedsPadding {
+                len: 5,
+                padded_len: 4,
+            })
         );
     }
 }

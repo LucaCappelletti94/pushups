@@ -11,14 +11,15 @@ With the `encryption` feature, pushups creates a P-256 key pair and auth secret 
 
 ## On the server
 
-The app sends its token to the server as JSON, with the `serde` feature on both sides. [`pushups-sender`](https://crates.io/crates/pushups-sender) reads it and encrypts.
+The app sends its token to the server as JSON, with the `serde` feature on both sides. [`pushups-sender`](https://crates.io/crates/pushups-sender) reads it, encrypts, and builds the transport's request, which the server signs with its own credential and sends with its own HTTP client.
 
 ```rust
 let token: pushups_sender::Token = serde_json::from_str(&json)?;
-let sealed = pushups_sender::encrypt(&token, b"any bytes the app understands")?;
+let sealed = pushups_sender::encrypt_padded(&token, b"any bytes the app understands", 2048)?;
+let request = pushups_sender::fcm::request(project, &token, Some(sealed), pushups_sender::Visibility::Visible, ttl)?;
 ```
 
-The ciphertext travels where the transport allows it.
+Padding to one length keeps the provider from learning each plaintext's length, RFC 8291 section 7. The ciphertext travels where the transport allows it, and `pushups_sender::{fcm, apns, web_push, wns}` build each request this way and read each provider's answer into an `Answer`.
 
 | Transport | Where `sealed` goes |
 |---|---|
