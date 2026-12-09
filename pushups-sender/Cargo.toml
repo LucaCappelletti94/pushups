@@ -1,6 +1,6 @@
 [package]
 name = "pushups-sender"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "The app's server half of pushups, sealing a push for a token, building each transport's request and reading its answer"
